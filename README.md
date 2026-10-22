@@ -14,8 +14,17 @@ fitted homography with RANSAC inliers/outliers highlighted).
 video -> court keypoints (YOLO26-pose) -> per-frame homography -> player tracking
 (YOLO26) -> ball detection (YOLO26 fine-tuned) -> off-court + static-hotspot
 rejection -> piecewise parabolic smoothing -> projection to metric court space
--> shot + bounce detection ->
-shot classification (serve/volley/groundstroke) -> statistics -> rendering.
+-> shot + bounce detection -> shot classification (serve/volley/groundstroke)
+-> statistics -> rendering.
+
+An optional detector-free tactical stage can consume the same metric player
+tracks and detected ground bounces to compute an interpretable positional
+advantage index, velocity/direction features, and a heuristic reachability
+estimate. It is enabled with `--tactical-analysis`; add
+`--tactical-export output/tactical.csv` to write the structured results. The
+default pipeline is unchanged when these flags are omitted. See
+[`docs/tactical_analysis.md`](docs/tactical_analysis.md) for the formulas,
+units, validity flags and limitations.
 
 ## Repository structure
 
@@ -27,6 +36,7 @@ tennisvision/            library code
     smoothing.py         ball trajectory smoothing (piecewise parabolic fit)
     events.py            shot/hit and bounce detection
     analytics.py         shot classification, shot and movement statistics
+    tactics/             positional advantage, reachability and CSV export
     viz.py               frame annotations, stats panel and top-down minimap
     video.py             video I/O
 training/                training and dataset-preparation scripts
@@ -62,8 +72,19 @@ Use a Python version supported by your local PyTorch CUDA setup, for example Pyt
 
 ```bash
 uv venv --python 3.12 .venv
+uv sync --dev
 source .venv/bin/activate
-uv pip install -r requirements.txt
+uv lock --check
+```
+
+The `pyproject.toml` includes the YOLO26 runtime/training stack, OpenCV court
+processing, NumPy/SciPy geometry, Pillow rendering and a development group
+with the pytest test runner. `uv.lock` pins the complete resolved environment.
+The repository tests can be run with either:
+
+```bash
+uv run python -m unittest discover -s tests -v
+uv run pytest -q
 ```
 
 ## Usage

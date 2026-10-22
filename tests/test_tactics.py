@@ -1,0 +1,150 @@
+import csv
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from tennisvision.geometry import COURT_WIDTH_DOUBLES, NET_Y
+from tennisvision.tactics import (
+    ReachabilityConfig,
+    carvalho_pa_index,
+    carvalho_position_score,
+    export_tactical_csv,
+    extract_tactical_features,
+    time_to_reach_baseline,
+    time_to_reach_dynamic,
+)
+
+
+class TacticalNumericsTests(unittest.TestCase):
+    def test_position_score_and_pa_are_left_right_symmetric(self):
+        near = np.array([2.0, 20.0])
+        far = np.array([8.0, 3.0])
+        reflected_near = np.array([COURT_WIDTH_DOUBLES - near[0], near[1]])
+        reflected_far = np.array([COURT_WIDTH_DOUBLES - far[0], far[1]])
+
+        self.assertAlmostEqual(
+            carvalho_position_score([COURT_WIDTH_DOUBLES / 2 + 1, NET_Y + 2]),
+            8.0,
+        )
+        self.assertAlmostEqual(
+            carvalho_pa_index(near, far),
+            carvalho_pa_index(reflected_near, reflected_far),
+        )
+
+    def test_reachability_distance_is_in_metres(self):
+        self.assertAlmostEqual(
+            time_to_reach_baseline([1.0, 2.0], [4.0, 6.0], 5.0),
+            1.0,
+        )
+
+    def test_dynamic_reachability_distinguishes_toward_and_away_motion(self):
+        config = ReachabilityConfig(
+            max_speed_m_s=8.0,
+            acceleration_m_s2=4.0,
+            direction_change_penalty_s=0.5,
+        )
+        baseline = time_to_reach_baseline([0.0, 0.0], [8.0, 0.0], 8.0)
+        toward = time_to_reach_dynamic(
+            [0.0, 0.0], [3.0, 0.0], [8.0, 0.0], config)
+        away = time_to_reach_dynamic(
+            [0.0, 0.0], [-3.0, 0.0], [8.0, 0.0], config)
+        # The max-speed baseline is an ideal upper-speed bound; a bounded
+        # acceleration model may take longer even when the player is already
+        # moving toward the target.
+        self.assertGreater(toward, baseline)
+        self.assertGreater(away, toward)
+
+    def test_missing_and_anomalous_inputs_return_missing(self):
+        self.assertTrue(np.isnan(time_to_reach_baseline([np.nan, 0], [1, 1])))
+        self.assertTrue(np.isnan(time_to_reach_dynamic(
+            [0, 0], [np.nan, 0], [1, 1])))
+        self.assertTrue(np.isnan(time_to_reach_baseline([0, 0], [1, 1], 0)))
+
+    def test_stationary_player_has_zero_speed_and_no_direction(self):
+        players = [{1: [2.0, 20.0], 2: [8.0, 3.0]} for _ in range(6)]
+        features = extract_tactical_features(
+            players, 10.0, velocity_window_s=0.2)
+        self.assertTrue(np.allclose(features.speeds_m_s[2:, 0], 0.0))
+        self.assertTrue(np.isnan(features.directions_rad[2:, 0]).all())
+
+    def test_nonmonotonic_timestamps_do_not_create_velocity(self):
+        players = [{1: [float(i), 20.0], 2: [8.0, 3.0]} for i in range(5)]
+        timestamps = np.array([0.0, 0.1, 0.1, 0.3, 0.4])
+        features = extract_tactical_features(
+            players, 10.0, timestamps_s=timestamps, velocity_window_s=0.2)
+        self.assertTrue(np.isnan(features.velocities_m_s[2, 0]).all())
+        self.assertTrue(np.isnan(features.velocities_m_s[3, 0]).all())
+
+    def test_camera_segment_break_is_not_bridged(self):
+        players = [
+            {1: [0.0, 20.0], 2: [8.0, 3.0]},
+            {1: [1.0, 20.0], 2: [8.0, 3.0]},
+            {},
+            {1: [100.0, 20.0], 2: [8.0, 3.0]},
+            {1: [101.0, 20.0], 2: [8.0, 3.0]},
+        ]
+        features = extract_tactical_features(
+            players, 10.0, segment_ids=np.array([0, 0, -1, 1, 1]),
+            velocity_window_s=0.1)
+        self.assertTrue(np.isnan(features.velocities_m_s[3, 0]).all())
+        self.assertEqual(features.segment_id[3], 1)
+
+    def test_reachability_uses_ground_bounce_target_only(self):
+        players = [
+            {1: [5.0, 20.0], 2: [5.0, 3.0]},
+            {1: [5.0, 20.0], 2: [5.0, 3.0]},
+            {1: [5.0, 20.0], 2: [5.0, 3.0]},
+            {1: [5.0, 20.0], 2: [5.0, 3.0]},
+        ]
+        ball_court = np.array([
+            [5.0, 10.0],  # airborne projection is not used as a target
+            [5.0, 9.0],
+            [5.0, 8.0],
+            [5.0, 20.0],  # reliable ground-contact target
+        ])
+        features = extract_tactical_features(
+            players, 10.0, segment_ids=np.zeros(4, dtype=int),
+            ball_court=ball_court, bounces=[3], velocity_window_s=0.1)
+        self.assertTrue(features.target_valid[0, 0])
+        np.testing.assert_allclose(features.target_positions_m[0, 0], [5.0, 20.0])
+        self.assertAlmostEqual(features.time_available_s[0, 0], 0.3)
+        self.assertFalse(features.target_valid[0, 1])
+
+    def test_export_units_and_missing_values(self):
+        players = [{1: [2.0, 20.0], 2: [8.0, 3.0]}, {}]
+        features = extract_tactical_features(players, 10.0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = export_tactical_csv(
+                features, Path(directory) / "tactical.csv", video_id="match.mp4")
+            with path.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["video_id"], "match.mp4")
+        self.assertEqual(rows[0]["x_m"], "2.0")
+        self.assertEqual(rows[0]["speed_kmh"], "")
+        self.assertEqual(rows[2]["position_valid"], "0")
+        self.assertEqual(rows[2]["x_m"], "")
+
+    def test_cli_defaults_remain_compatible_and_flags_parse(self):
+        from main import parse_args
+
+        base = ["main.py", "--video", "v.mp4", "--ball-model", "b.pt",
+                "--court-model", "c.pt"]
+        with patch.object(sys, "argv", base):
+            args = parse_args()
+        self.assertFalse(args.tactical_analysis)
+        self.assertIsNone(args.tactical_export)
+
+        with patch.object(sys, "argv", base + [
+                "--tactical-analysis", "--tactical-export", "out.csv"]):
+            args = parse_args()
+        self.assertTrue(args.tactical_analysis)
+        self.assertEqual(args.tactical_export, "out.csv")
+
+
+if __name__ == "__main__":
+    unittest.main()

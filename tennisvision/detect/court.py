@@ -8,7 +8,10 @@ homography fit by CourtReference.
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
+try:  # Detection remains optional for detector-free numerical tests.
+    from ultralytics import YOLO
+except ImportError:  # pragma: no cover - exercised only in minimal test envs
+    YOLO = None
 
 from ..progress import Progress
 
@@ -111,6 +114,9 @@ class CourtKeypointDetector:
             preprocess: If True, CLAHE-normalize each frame before
                 inference (helps on clay/grass and natural light).
         """
+        if YOLO is None:
+            raise RuntimeError(
+                "ultralytics is required to run court-keypoint detection")
         self.model = YOLO(model_path)
         self.kpt_conf = kpt_conf
         self.preprocess = preprocess

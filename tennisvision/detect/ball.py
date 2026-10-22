@@ -6,7 +6,10 @@ fit in tennisvision.smoothing, NOT done here.
 """
 
 import numpy as np
-from ultralytics import YOLO
+try:  # Detection remains optional for detector-free numerical tests.
+    from ultralytics import YOLO
+except ImportError:  # pragma: no cover - exercised only in minimal test envs
+    YOLO = None
 
 from ..progress import Progress
 
@@ -27,6 +30,9 @@ class BallDetector:
                 detail than the Ultralytics default of 640, especially on
                 grass and clay.
         """
+        if YOLO is None:
+            raise RuntimeError(
+                "ultralytics is required to run ball detection")
         self.model = YOLO(model_path)
         self.conf = conf
         self.imgsz = imgsz

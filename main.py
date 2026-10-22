@@ -24,6 +24,10 @@ from tennisvision.detect import (BallDetector, CourtKeypointDetector,
 from tennisvision.geometry import COURT_MODEL_POINTS, smooth_court_keypoints
 from tennisvision.progress import Progress
 from tennisvision import viz
+from tennisvision.tactics import (ReachabilityConfig,
+                                  export_tactical_csv,
+                                  extract_tactical_features,
+                                  segment_ids_from_visibility)
 
 
 def parse_args():
@@ -79,6 +83,24 @@ def parse_args():
                    help="refine the court homography by snapping the model "
                         "lines onto the detected white lines (chamfer ICP); "
                         "corrects the overlay drift on clay/grass")
+    p.add_argument("--tactical-analysis", action="store_true",
+                   help="compute interpretable positional and reachability "
+                        "features from the existing metric tracks")
+    p.add_argument("--tactical-export", default=None,
+                   help="write tactical features to a structured CSV; "
+                        "also enables --tactical-analysis")
+    p.add_argument("--tactical-velocity-window", type=float, default=0.5,
+                   help="backward interval in seconds for tactical velocity "
+                        "(default: 0.5)")
+    p.add_argument("--tactical-max-speed", type=float, default=8.0,
+                   help="heuristic maximum player speed in m/s used by "
+                        "reachability (default: 8.0)")
+    p.add_argument("--tactical-acceleration", type=float, default=4.0,
+                   help="heuristic reachability acceleration in m/s^2 "
+                        "(default: 4.0)")
+    p.add_argument("--tactical-direction-penalty", type=float, default=0.25,
+                   help="seconds added when movement points away from the "
+                        "target (default: 0.25)")
     return p.parse_args()
 
 
@@ -224,6 +246,14 @@ def main():
         raise SystemExit("--court-smooth-window must be a positive odd integer")
     if args.player_max_gap < 0:
         raise SystemExit("--player-max-gap must be non-negative")
+    if args.tactical_velocity_window <= 0:
+        raise SystemExit("--tactical-velocity-window must be positive")
+    if args.tactical_max_speed <= 0:
+        raise SystemExit("--tactical-max-speed must be positive")
+    if args.tactical_acceleration < 0:
+        raise SystemExit("--tactical-acceleration must be non-negative")
+    if args.tactical_direction_penalty < 0:
+        raise SystemExit("--tactical-direction-penalty must be non-negative")
 
     # frames are streamed from disk on each pass: a full 1080p match does
     # not fit in RAM decoded.
@@ -365,8 +395,45 @@ def main():
               f"ball {s.ball_speed_kmh:5.1f} km/h  "
               f"opponent {s.opponent_speed_kmh:4.1f} km/h")
 
-    # 5. render: streamed, each annotated frame is written to disk immediately
-    print("\n[6/6] Rendering annotated video")
+    # 5b. Optional tactical features. This consumes the existing projected
+    # player tracks and detected ground-contact events; it does not invoke
+    # another detector and does not alter the default pipeline.
+    tactical_features = None
+    tactical_enabled = (args.tactical_analysis
+                         or args.tactical_export is not None)
+    if tactical_enabled:
+        print("\n[6/7] Tactical analysis")
+        segment_ids = segment_ids_from_visibility(court_visible)
+        tactical_config = ReachabilityConfig(
+            max_speed_m_s=args.tactical_max_speed,
+            acceleration_m_s2=args.tactical_acceleration,
+            direction_change_penalty_s=args.tactical_direction_penalty,
+            max_velocity_m_s=args.tactical_max_speed,
+        )
+        tactical_features = extract_tactical_features(
+            players_court,
+            video.fps,
+            segment_ids=segment_ids,
+            ball_court=ball_court,
+            bounces=bounces,
+            config=tactical_config,
+            velocity_window_s=args.tactical_velocity_window,
+        )
+        valid_positions = int(tactical_features.position_valid.sum())
+        valid_reachability = int(tactical_features.reachability_valid.sum())
+        print(f"  valid player positions: {valid_positions}")
+        print(f"  valid reachability observations: {valid_reachability}")
+        if args.tactical_export is not None:
+            export_path = export_tactical_csv(
+                tactical_features,
+                args.tactical_export,
+                video_id=Path(args.video).name,
+            )
+            print(f"  tactical CSV: {export_path}")
+
+    # 6. render: streamed, each annotated frame is written to disk immediately
+    render_stage = "[7/7]" if tactical_enabled else "[6/6]"
+    print(f"\n{render_stage} Rendering annotated video")
     minimap = viz.Minimap()
     # vertically center the minimap + stats card block on the right edge
     block_h = minimap.h + 12 + viz.stats_panel_height()

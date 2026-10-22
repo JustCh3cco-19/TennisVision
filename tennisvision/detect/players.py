@@ -8,7 +8,10 @@ are allowed to change, which handles occlusions and players leaving the frame.
 from collections.abc import Sequence
 
 import numpy as np
-from ultralytics import YOLO
+try:  # Keep geometry/player-selection tests runnable without YOLO installed.
+    from ultralytics import YOLO
+except ImportError:  # pragma: no cover - exercised only in minimal test envs
+    YOLO = None
 
 from ..geometry import (COURT_LENGTH, COURT_WIDTH_DOUBLES, NET_Y,
                         SERVICE_FROM_NET, CourtReference)
@@ -46,6 +49,9 @@ class PlayerTracker:
                 -- small and low-contrast, especially on clay -- is missed;
                 1280 recovers it at the cost of slower inference.
         """
+        if YOLO is None:
+            raise RuntimeError(
+                "ultralytics is required to run player detection")
         self.model = YOLO(model_name)
         self.conf = conf
         self.imgsz = imgsz

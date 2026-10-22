@@ -1,6 +1,8 @@
 # environments / caches
 .venv/
+.uv/
 __pycache__/
+*.egg-info/
 .vscode/
 .agents/
 .codex/
@@ -31,3 +33,5 @@ docs/paper/pdf/
 docs/paper/*.pdf
 
 cache/
+
+Papers/
