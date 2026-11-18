@@ -18,7 +18,7 @@ The tactical stage is optional and is inserted after metric player projection
 and event detection:
 
 ```text
-players_court + court-visible segments + detected bounces
+players_court + player boxes + court fits + court-visible segments + detected bounces
     -> tactical feature extraction -> optional CSV export
 ```
 
@@ -150,8 +150,18 @@ The CSV has one row per frame/player and contains the video identifier, frame
 and timestamp, segment id, metric coordinates, validity flags, velocity and
 direction, individual Carvalho score, signed PA index, target and target
 source, baseline/dynamic/chosen reach times, available time and reachability
-margin. Numeric missing values are empty CSV fields; no pixel coordinates and
-no invented probabilities are exported. Units are encoded in column names.
+margin. It also records `position_source` (`detected`, `interpolated`,
+`missing`, or `unspecified` when no box provenance was supplied),
+`player_detection_confidence` (empty for interpolated or missing positions),
+`court_fit_keypoints`, `court_ransac_inliers`, and `court_inlier_rmse_m`.
+An absent court fit has zero keypoints/inliers and an empty RMSE; when court
+metadata is not supplied, all three diagnostics are empty. The counts refer
+to the temporally smoothed keypoints used for fitting. RMSE is computed in
+metres on the fit's RANSAC inliers under the final homography, including any
+optional line refinement. It is an in-sample diagnostic, not an independent
+estimate of player-position accuracy. Numeric missing values are empty CSV
+fields; no pixel coordinates and no invented probabilities are exported.
+Units are encoded in column names.
 
 Without `--tactical-analysis` and `--tactical-export`, the existing pipeline
 does not execute this stage and its default behaviour remains unchanged.

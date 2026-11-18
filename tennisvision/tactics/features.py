@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ..geometry import NET_Y
+from ..geometry import COURT_MODEL_POINTS, NET_Y
 from .models import ReachabilityConfig, TacticalFeatures
 from .positional_advantage import carvalho_pa_index, carvalho_position_score
 from .reachability import time_to_reach_baseline, time_to_reach_dynamic
@@ -42,6 +42,66 @@ def _positions_array(players_court: Sequence[dict]) -> np.ndarray:
             if value.size == 2 and np.isfinite(value).all():
                 positions[i, pid - 1] = value
     return positions
+
+
+def _position_quality(positions: np.ndarray, player_boxes) -> tuple[np.ndarray, np.ndarray]:
+    """Preserves detection provenance; interpolated boxes have NaN confidence."""
+    n_frames = len(positions)
+    valid = np.isfinite(positions).all(axis=2)
+    source = np.full((n_frames, 2), "missing", dtype=object)
+    source[valid] = "unspecified"
+    confidence = np.full((n_frames, 2), np.nan, dtype=np.float64)
+    if player_boxes is None:
+        return source, confidence
+    if len(player_boxes) != n_frames:
+        raise ValueError("player_boxes must match players_court")
+    for i, frame in enumerate(player_boxes):
+        for player in (1, 2):
+            if not valid[i, player - 1] or player not in frame:
+                continue
+            box = np.asarray(frame[player], dtype=np.float64).reshape(-1)
+            if box.size < 4 or not np.isfinite(box[:4]).all():
+                continue
+            if box.size < 5:
+                continue  # older boxes carry no provenance
+            if np.isfinite(box[4]):
+                source[i, player - 1] = "detected"
+                confidence[i, player - 1] = box[4]
+            else:
+                source[i, player - 1] = "interpolated"
+    return source, confidence
+
+
+def _court_quality(n_frames: int, courts) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Summarizes fit support and metric residuals of the final homography."""
+    keypoint_count = np.full(n_frames, np.nan, dtype=np.float64)
+    inlier_count = np.full(n_frames, np.nan, dtype=np.float64)
+    rmse_m = np.full(n_frames, np.nan, dtype=np.float64)
+    if courts is None:
+        return keypoint_count, inlier_count, rmse_m
+    if len(courts) != n_frames:
+        raise ValueError("courts must match players_court")
+    keypoint_count.fill(0)
+    inlier_count.fill(0)
+    for i, court in enumerate(courts):
+        if court is None:
+            continue
+        points = np.asarray(court.keypoints_px, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 2 or len(points) > len(COURT_MODEL_POINTS):
+            raise ValueError("court keypoints must match the canonical model")
+        valid = np.isfinite(points).all(axis=1)
+        inliers = np.asarray(court.inliers, dtype=bool)
+        if inliers.shape != (len(points),):
+            raise ValueError("court inliers must match keypoints")
+        support = valid & inliers
+        keypoint_count[i] = int(valid.sum())
+        inlier_count[i] = int(support.sum())
+        if support.any():
+            projected = court.to_court(points[support])
+            errors = projected - COURT_MODEL_POINTS[:len(points)][support]
+            if np.isfinite(errors).all():
+                rmse_m[i] = float(np.sqrt(np.mean(np.sum(errors ** 2, axis=1))))
+    return keypoint_count, inlier_count, rmse_m
 
 
 def _timestamps(n_frames: int, fps: float, timestamps_s) -> np.ndarray:
@@ -178,6 +238,8 @@ def extract_tactical_features(
     bounces: Sequence[int] | None = None,
     config: ReachabilityConfig | None = None,
     velocity_window_s: float = 0.5,
+    player_boxes: Sequence[dict] | None = None,
+    courts: Sequence | None = None,
 ) -> TacticalFeatures:
     """Extracts all tactical arrays from already projected player tracks.
 
@@ -189,6 +251,8 @@ def extract_tactical_features(
     config.validate()
     positions = _positions_array(players_court)
     n_frames = len(positions)
+    position_source, player_confidence = _position_quality(positions, player_boxes)
+    court_keypoints, court_inliers, court_rmse = _court_quality(n_frames, courts)
     if segment_ids is None:
         visible = np.isfinite(positions).any(axis=(1, 2))
         segment_ids = segment_ids_from_visibility(visible)
@@ -278,6 +342,11 @@ def extract_tactical_features(
         reach_time_s=chosen,
         reachability_margin_s=margin,
         position_valid=position_valid,
+        position_source=position_source,
+        player_detection_confidence=player_confidence,
+        court_fit_keypoints=court_keypoints,
+        court_ransac_inliers=court_inliers,
+        court_inlier_rmse_m=court_rmse,
         velocity_valid=velocity_valid,
         target_valid=target_valid,
         reachability_valid=reach_valid,

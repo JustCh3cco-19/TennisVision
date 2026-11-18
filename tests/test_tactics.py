@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from tennisvision.geometry import COURT_WIDTH_DOUBLES, NET_Y
+from tennisvision.geometry import (COURT_MODEL_POINTS, COURT_WIDTH_DOUBLES,
+                                   NET_Y, CourtReference)
+from tennisvision.detect.players import PlayerTracker
 from tennisvision.tactics import (
     ReachabilityConfig,
     carvalho_pa_index,
@@ -128,6 +130,34 @@ class TacticalNumericsTests(unittest.TestCase):
         self.assertEqual(rows[0]["speed_kmh"], "")
         self.assertEqual(rows[2]["position_valid"], "0")
         self.assertEqual(rows[2]["x_m"], "")
+
+    def test_export_distinguishes_detected_interpolated_and_missing_positions(self):
+        boxes = [
+            {1: np.array([0, 0, 10, 20, 0.9])},
+            {},
+            {1: np.array([20, 0, 30, 20, 0.8])},
+        ]
+        PlayerTracker._interpolate_player_gaps(boxes, max_gap=1)
+        self.assertTrue(np.isnan(boxes[1][1][4]))
+        players = [{1: [2.0 + i, 20.0]} for i in range(3)]
+        pixels = COURT_MODEL_POINTS[:4] * [100.0, 30.0] + [20.0, 40.0]
+        court = CourtReference.from_keypoints(pixels)
+        features = extract_tactical_features(
+            players, 10.0, player_boxes=boxes, courts=[court, court, None])
+        with tempfile.TemporaryDirectory() as directory:
+            path = export_tactical_csv(features, Path(directory) / "quality.csv")
+            with path.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+        self.assertEqual(rows[0]["position_source"], "detected")
+        self.assertEqual(rows[0]["player_detection_confidence"], "0.9")
+        self.assertEqual(rows[2]["position_source"], "interpolated")
+        self.assertEqual(rows[2]["player_detection_confidence"], "")
+        self.assertEqual(rows[1]["position_source"], "missing")
+        self.assertEqual(rows[0]["court_fit_keypoints"], "4")
+        self.assertEqual(rows[0]["court_ransac_inliers"], "4")
+        self.assertLess(float(rows[0]["court_inlier_rmse_m"]), 1e-6)
+        self.assertEqual(rows[4]["court_fit_keypoints"], "0")
+        self.assertEqual(rows[4]["court_inlier_rmse_m"], "")
 
     def test_cli_defaults_remain_compatible_and_flags_parse(self):
         from main import parse_args

@@ -418,6 +418,8 @@ def main():
             bounces=bounces,
             config=tactical_config,
             velocity_window_s=args.tactical_velocity_window,
+            player_boxes=player_boxes,
+            courts=courts,
         )
         valid_positions = int(tactical_features.position_valid.sum())
         valid_reachability = int(tactical_features.reachability_valid.sum())

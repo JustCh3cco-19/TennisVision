@@ -20,6 +20,11 @@ TACTICAL_COLUMNS = [
     "x_m",
     "y_m",
     "position_valid",
+    "position_source",
+    "player_detection_confidence",
+    "court_fit_keypoints",
+    "court_ransac_inliers",
+    "court_inlier_rmse_m",
     "vx_m_s",
     "vy_m_s",
     "speed_m_s",
@@ -69,6 +74,16 @@ def tactical_rows(features: TacticalFeatures, video_id: str = "") -> list[dict]:
                 "x_m": features.positions_m[i, player, 0],
                 "y_m": features.positions_m[i, player, 1],
                 "position_valid": int(features.position_valid[i, player]),
+                "position_source": features.position_source[i, player],
+                "player_detection_confidence": (
+                    features.player_detection_confidence[i, player]),
+                "court_fit_keypoints": (int(features.court_fit_keypoints[i])
+                                         if np.isfinite(features.court_fit_keypoints[i])
+                                         else ""),
+                "court_ransac_inliers": (int(features.court_ransac_inliers[i])
+                                         if np.isfinite(features.court_ransac_inliers[i])
+                                         else ""),
+                "court_inlier_rmse_m": features.court_inlier_rmse_m[i],
                 "vx_m_s": features.velocities_m_s[i, player, 0],
                 "vy_m_s": features.velocities_m_s[i, player, 1],
                 "speed_m_s": features.speeds_m_s[i, player],

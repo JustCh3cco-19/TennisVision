@@ -68,6 +68,11 @@ class TacticalFeatures:
     reach_time_s: np.ndarray
     reachability_margin_s: np.ndarray
     position_valid: np.ndarray
+    position_source: np.ndarray
+    player_detection_confidence: np.ndarray
+    court_fit_keypoints: np.ndarray
+    court_ransac_inliers: np.ndarray
+    court_inlier_rmse_m: np.ndarray
     velocity_valid: np.ndarray
     target_valid: np.ndarray
     reachability_valid: np.ndarray
