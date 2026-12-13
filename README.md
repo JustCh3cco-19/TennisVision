@@ -42,6 +42,7 @@ tennisvision/            library code
 training/                training and dataset-preparation scripts
     train_ball.py        fine-tune YOLO26 on the ball dataset
     train_court_pose.py  train YOLO26-pose on court keypoints
+    train_fine_tennis10.py  classify strokes from Fine-Tennis10 3D skeletons
     prepare_court_pose_dataset.py  convert the court keypoint JSON dataset to Ultralytics pose format
 models/                  weights (gitignored)
     court_pose_yolo26.pt       court keypoint model (best, trained on Colab)
@@ -54,6 +55,7 @@ datasets/                datasets (gitignored)
     ball-full/           superset of ball/ (original full export)
     court-kps/           large court keypoint dataset (used for the Colab training)
     archives/            original .zip archives
+    Fine-Tennis10/        skeleton, mesh and ball modalities for stroke recognition
 input/                   input videos (gitignored)
 output/                  annotated videos and previews (gitignored)
 runs/                    Ultralytics training/validation runs (gitignored)
@@ -142,6 +144,30 @@ python main.py --video input/match.mp4 \
     --ransac-thresh 0.5
 ```
 
+## Fine-Tennis10 stroke labels in video inference
+
+Pass the trained classifier and precomputed 3D player tracks to the video pipeline.
+
+```bash
+python main.py --video input/match.mp4 \
+    --ball-model models/ball_yolo26s.pt \
+    --court-model models/court_pose_yolo26.pt \
+    --stroke-model runs/fine-tennis10/best.pt \
+    --stroke-poses input/match-pose3d.json
+```
+
+The pose JSON maps player IDs `"1"` (near side) and `"2"` (far side)
+to arrays indexed by the original video frame, starting at frame zero.
+Each array has one entry per video frame. An entry contains 17 H36M
+joints as XYZ triples in the Fine-Tennis10 coordinate convention, or
+`null` for a missing pose. Produce these tracks with an external 3D pose
+estimator and align the player IDs with the court halves used by TennisVision.
+
+The classifier uses 0.8 seconds on either side of the detected impact.
+The terminal and stats panel show the predicted stroke class when the
+striker has poses throughout that window. Shots with incomplete windows
+display their geometric type.
+
 ## Local Dataset
 
 The ball dataset is local. The extracted training copy is:
@@ -155,6 +181,20 @@ A larger, unfiltered export of the same dataset is available at
 
 ## Training
 
+Run all three trainings in sequence, or list only the stages you need:
+
+```bash
+./training/train_all.sh
+./training/train_all.sh ball fine
+COURT_EPOCHS=20 COURT_BATCH=4 ./training/train_all.sh court
+```
+
+By default the script uses `.venv/bin/python`, YOLO26n for the ball and
+YOLO26n-pose for the court. Set `BALL_MODEL` or `COURT_MODEL` to an existing
+checkpoint to fine-tune it. The court preparation uses the source train and
+validation annotations. Outputs go to `runs/ball`, `runs/court` and
+`runs/fine-tennis10`.
+
 ```bash
 # ball detector, default dataset: datasets/ball/data.yaml
 python training/train_ball.py --model models/yolo26n.pt
@@ -166,7 +206,14 @@ python training/train_ball.py --data datasets/ball/data.yaml --model models/yolo
 python training/prepare_court_pose_dataset.py --data-json datasets/court-kps/data/data_train.json \
     --images-dir datasets/court-kps/data/images
 python training/train_court_pose.py --data <prepared-dataset>/court-pose.yaml
+
+# 10-class stroke recognition using the official Fine-Tennis10 annotations
+python training/train_fine_tennis10.py --epochs 60 --batch 128
 ```
+The Fine-Tennis10 trainer reads class IDs from each split's `annotation.txt`.
+It reserves 10% of the official training split for checkpoint selection and
+evaluates once on the official test split. It uses 3D skeletons as input.
+See the [StrokeNet data interface](https://github.com/Madou10-lab/StrokeNet/blob/main/docs/data.md#fine-tennis10) for the pose and ball trajectory benchmark.
 
 For the GTX 1650 4 GB, start with a small batch:
 

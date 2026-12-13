@@ -29,6 +29,7 @@ class ShotStat:
     ball_speed_kmh: float
     opponent_speed_kmh: float
     shot_type: str = "groundstroke"
+    stroke_class: str | None = None
 
 
 def classify_shot(striker_pos, rally_start: bool) -> str:
@@ -121,9 +122,9 @@ class MatchStats:
             frame: Current frame; shots after it are ignored.
 
         Returns:
-            The shot type string, "-" if the player has no shots yet.
+            The Fine-Tennis10 class or geometric shot type, "-" if the player has no shots yet.
         """
-        v = [s.shot_type for s in self.shots
+        v = [s.stroke_class or s.shot_type for s in self.shots
              if s.player == player and s.frame <= frame]
         return v[-1] if v else "-"
 

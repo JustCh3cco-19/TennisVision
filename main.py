@@ -44,6 +44,8 @@ def parse_args():
                         "1280 improves recall on grass/clay over the default "
                         "640 at additional cost (default: 1280)")
     p.add_argument("--court-model", required=True)
+    p.add_argument("--stroke-model", help="Fine-Tennis10 best.pt checkpoint")
+    p.add_argument("--stroke-poses", help="JSON with frame-aligned H36M 3D player tracks")
     p.add_argument("--player-model", default="models/yolo26x.pt")
     p.add_argument("--player-imgsz", type=int, default=1280,
                    help="Inference resolution for the player detector; "
@@ -101,7 +103,10 @@ def parse_args():
     p.add_argument("--tactical-direction-penalty", type=float, default=0.25,
                    help="seconds added when movement points away from the "
                         "target (default: 0.25)")
-    return p.parse_args()
+    args = p.parse_args()
+    if bool(args.stroke_model) != bool(args.stroke_poses):
+        p.error("--stroke-model and --stroke-poses must be supplied together")
+    return args
 
 
 def cached(cache_dir, name, fn):
@@ -389,9 +394,15 @@ def main():
     stats = compute_stats(
         hits, ball_court, players_court, video.fps,
         hit_players=dict(hit_events))
+    if args.stroke_model:
+        from tennisvision.strokes import classify_shots
+
+        classified = classify_shots(stats.shots, video.fps, video.n_frames,
+                                    args.stroke_model, args.stroke_poses)
+        print(f"  Fine-Tennis10: {classified}/{len(stats.shots)} shots classified")
     print(f"  detected shots: {len(hits)}")
     for s in stats.shots:
-        print(f"  frame {s.frame:5d}  P{s.player}  {s.shot_type:<12s}"
+        print(f"  frame {s.frame:5d}  P{s.player}  {s.stroke_class or s.shot_type:<16s}"
               f"ball {s.ball_speed_kmh:5.1f} km/h  "
               f"opponent {s.opponent_speed_kmh:4.1f} km/h")
 
