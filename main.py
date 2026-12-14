@@ -109,7 +109,7 @@ def parse_args():
     return args
 
 
-def cached(cache_dir, name, fn):
+def cached(cache_dir, name, fn, *, expected_frames=None):
     """Runs fn() or loads its pickled result.
 
     Lets the analysis stages iterate quickly without re-running inference.
@@ -118,22 +118,31 @@ def cached(cache_dir, name, fn):
         cache_dir: Cache directory, or None to disable caching.
         name: Cache key; the result is stored as ``<name>.pkl``.
         fn: Zero-argument callable producing the value to cache.
+        expected_frames: Frame count from the court pass, when available.
 
     Returns:
         The cached or freshly computed value.
     """
-    if cache_dir is None:
+    path = Path(cache_dir) / f"{name}.pkl" if cache_dir is not None else None
+    if path is None:
         print("  cache disabled: running inference")
-        return fn()
-    path = Path(cache_dir) / f"{name}.pkl"
-    if path.exists():
-        print(f"  cache hit: {path}")
-        return pickle.loads(path.read_bytes())
-    print(f"  cache miss: {path}")
+    elif path.exists():
+        result = pickle.loads(path.read_bytes())
+        if expected_frames is None or len(result) == expected_frames:
+            print(f"  cache hit: {path}")
+            return result
+        print(f"  ignoring cache: {path} has {len(result)} frames, "
+              f"expected {expected_frames}")
+    else:
+        print(f"  cache miss: {path}")
     result = fn()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(pickle.dumps(result))
-    print(f"  cache saved: {path}")
+    if expected_frames is not None and len(result) != expected_frames:
+        raise SystemExit(f"{name}: got {len(result)} frames, but the court pass "
+                         f"returned {expected_frames}. If the court pass used "
+                         "cached detections, retry with a fresh cache directory.")
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(pickle.dumps(result))
     return result
 
 
@@ -285,16 +294,22 @@ def main():
     kps_frames = cached(args.cache, court_cache_key,
                         lambda: court_detector.detect_frames(
                             video.frames(), total=video.n_frames))
+    # Container metadata can disagree with the number of decoded frames.
+    # Use the first detection pass as the frame axis for all later stages.
+    n_frames = len(kps_frames)
+    if n_frames != video.n_frames:
+        print(f"  court pass returned {n_frames} frames "
+              f"(video metadata reports {video.n_frames})")
     valid_kpt_count = np.isfinite(kps_frames).all(axis=2).sum(axis=1)
     court_visible = valid_kpt_count >= args.court_min_keypoints
     # fill brief detection dropouts: a single missed frame is a detector
     # hiccup, not a camera cut, and must not split a rally in two segments
     for start, end in visible_segments(~court_visible):
-        if end - start <= 5 and start > 0 and end < video.n_frames:
+        if end - start <= 5 and start > 0 and end < n_frames:
             court_visible[start:end] = True
     if not court_visible.any():
         raise SystemExit("no court detected in any frame")
-    print(f"  court visible: {court_visible.sum()}/{video.n_frames} frames")
+    print(f"  court visible: {court_visible.sum()}/{n_frames} frames")
     courts = fit_court_sequence(
         kps_frames, court_visible, args.ransac_thresh,
         args.court_smooth_window)
@@ -325,12 +340,13 @@ def main():
         f"players_v2_imgsz{args.player_imgsz}")
     raw_tracks = cached(args.cache, player_cache_key,
                         lambda: tracker.track_frames(
-                            video.frames(), total=video.n_frames,
+                            video.frames(), total=n_frames,
                             courts=courts,
-                            court_crops=args.player_court_crops))
+                            court_crops=args.player_court_crops),
+                        expected_frames=n_frames)
     raw_tracks = [fr if vis else {}
                   for fr, vis in zip(raw_tracks, court_visible)]
-    player_boxes = [{} for _ in range(video.n_frames)]
+    player_boxes = [{} for _ in range(n_frames)]
     court_segments = visible_segments(court_visible)
     progress = Progress("player selection", len(court_segments))
     for segment_index, (start, end) in enumerate(court_segments, start=1):
@@ -355,7 +371,8 @@ def main():
     # Resolution is part of the key because it materially changes recall.
     raw_ball = cached(args.cache, f"ball_v3_imgsz{args.ball_imgsz}",
                       lambda: ball_detector.detect_frames(
-                          video.frames(), total=video.n_frames))
+                          video.frames(), total=n_frames),
+                      expected_frames=n_frames)
     raw_ball_count = int(np.isfinite(raw_ball[:, :2]).all(axis=1).sum())
     raw_ball = filter_ball_detections_to_court(
         raw_ball, courts, court_visible)
@@ -397,7 +414,7 @@ def main():
     if args.stroke_model:
         from tennisvision.strokes import classify_shots
 
-        classified = classify_shots(stats.shots, video.fps, video.n_frames,
+        classified = classify_shots(stats.shots, video.fps, n_frames,
                                     args.stroke_model, args.stroke_poses)
         print(f"  Fine-Tennis10: {classified}/{len(stats.shots)} shots classified")
     print(f"  detected shots: {len(hits)}")
@@ -452,7 +469,7 @@ def main():
     block_h = minimap.h + 12 + viz.stats_panel_height()
     block_y = max(20, (video.height - block_h) // 2)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    progress = Progress("video rendering", video.n_frames)
+    progress = Progress("video rendering", n_frames)
     with VideoWriter(args.output, video.fps, video.width, video.height) as writer:
         for i, frame in enumerate(video.frames()):
             viz.draw_players(frame, player_boxes[i])
@@ -475,7 +492,7 @@ def main():
                 if cv2.waitKey(max(1, int(1000 / video.fps))) & 0xFF == ord("q"):
                     args.show = False
                     cv2.destroyAllWindows()
-    progress.close(video.n_frames)
+    progress.close(n_frames)
 
     cv2.destroyAllWindows()
     print(f"\nCompleted: {args.output}")

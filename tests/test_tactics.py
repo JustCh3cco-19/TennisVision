@@ -1,4 +1,5 @@
 import csv
+import pickle
 import sys
 import tempfile
 import unittest
@@ -174,6 +175,51 @@ class TacticalNumericsTests(unittest.TestCase):
             args = parse_args()
         self.assertTrue(args.tactical_analysis)
         self.assertEqual(args.tactical_export, "out.csv")
+
+    def test_cli_exports_decoded_frames_when_container_count_differs(self):
+        import main
+
+        frame_count = 3
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        court_pixels = COURT_MODEL_POINTS * 18 + [100, 20]
+        player_boxes = {10: [185, 380, 195, 420, 0.9],
+                        20: [185, 10, 195, 40, 0.9]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            csv_path = path / "tactical.csv"
+            args = ["main.py", "--video", "v.mp4", "--ball-model", "b.pt",
+                    "--court-model", "c.pt", "--cache", directory,
+                    "--output", str(path / "annotated.mp4"),
+                    "--tactical-export", str(csv_path)]
+            players_cache = path / "players_v2_imgsz1280.pkl"
+            players_cache.write_bytes(pickle.dumps([{}] * 5))
+
+            with (patch.object(sys, "argv", args),
+                  patch.object(main, "VideoReader") as reader,
+                  patch.object(main, "CourtKeypointDetector") as court,
+                  patch.object(main, "PlayerTracker") as tracker,
+                  patch.object(main, "BallDetector") as ball,
+                  patch.object(main, "VideoWriter") as writer):
+                video = reader.return_value
+                video.n_frames, video.fps = 5, 25.0
+                video.width, video.height = 640, 480
+                video.frames.side_effect = lambda: iter([frame.copy()] * frame_count)
+                court.return_value.detect_frames.return_value = np.repeat(
+                    court_pixels[None], frame_count, axis=0)
+                tracker.return_value.track_frames.return_value = [player_boxes] * frame_count
+                tracker.return_value.select_players.side_effect = PlayerTracker.select_players
+                ball.return_value.detect_frames.return_value = np.full((frame_count, 3), np.nan)
+
+                main.main()
+
+            self.assertEqual(writer.return_value.__enter__.return_value.write.call_count,
+                             frame_count)
+            self.assertEqual(len(pickle.loads(players_cache.read_bytes())), frame_count)
+            with csv_path.open(newline="") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([int(row["frame_index"]) for row in rows], [0, 0, 1, 1, 2, 2])
+            self.assertTrue(all(row["positional_advantage_index_m2"] for row in rows))
 
 
 if __name__ == "__main__":
